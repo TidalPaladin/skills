@@ -55,16 +55,16 @@ Use a concise title under 70 characters and this body structure:
 <Removed or materially altered tests, rationale, and replacement coverage.>
 
 ## Review
-<Local review-fix-loop rounds, reviewers, fallback, final state, and reviewed head SHA.>
+<Local review-fix-loop rounds, Codex reviewer, final state, and reviewed head SHA.>
 
 Generated with <tool name>
 ```
 
 Write the `## Review` section as one line, for example:
-`3 rounds of local review-fix-loop (Codex, Claude); clean at abc1234.`
-Count the rounds of all loops for the PR. When the loop stopped with open
-findings, post one top-level PR comment that lists each open finding with its
-priority, location, and disposition. Refer to that comment in the section.
+`3 rounds of local review-fix-loop with Codex, clean at abc1234.`
+Count the rounds of all loops for the PR. If findings remain open,
+post one top-level PR comment. List each open finding with its priority,
+location, and disposition. Refer to that comment in the section.
 
 Omit the test-suite section when tests and coverage intent did not materially
 change. Cosmetic test edits do not require it. Include only useful examples,
