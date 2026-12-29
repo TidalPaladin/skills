@@ -57,10 +57,10 @@ uv run --project "$notify_wake_skill" --locked \
 
 Public commands:
 
-- `preflight` checks Codex 0.146.0, the managed daemon, authority, and the default delivery policy.
+- `preflight` checks the minimum Codex version, the managed daemon, authority, and the default delivery policy.
 - `run --timeout-seconds N [--wake-on always|failure] [--evidence ABS] -- COMMAND...` registers an owned process before releasing it.
 - `attach --pid PID --timeout-seconds N [--expect-start-ticks TICKS] [--evidence ABS]` captures a Linux pidfd and `/proc` start time. It never signals the attached process.
-- `wait WATCH_ID` enters an owned persistent-goal wait after the watch is durably armed.
+- `wait WATCH_ID` changes the goal to `blocked`. Use it only for the compatibility fallback below.
 - `status WATCH_ID` reads one exact v2 watch.
 - `reconcile WATCH_ID` reconciles one exact uncertain request boundary.
 
@@ -73,9 +73,20 @@ Use `--format json` for automation. The CLI returns `0` for success, `1` when du
 ## Completion and Recovery
 
 Before launch, define the exact target, attention predicate, deadline, and fallback.
+If success requires follow-up, select `--wake-on always`.
 Let the bundled controller capture authority, persist the watch, bind the target,
 and reconcile registration races. Return control only after the controller is durable.
-Enter an owned goal wait when no immediate work remains and the goal API permits it.
+
+Verify startup and the armed watch. Finish other useful work. Check for an event before you sleep.
+
+Do not wait for a success event on a failure-only watch.
+Prefer `clock.sleep` when user input and controller events can interrupt the current turn.
+Keep the goal active. Sleep until the safety deadline, within the tool limit.
+Do not poll a healthy controller. On wake, handle user input and verify the source evidence.
+If the deadline expires, check the operation and controller before you wait again.
+
+Only if interruptible waits are unavailable, consider an owned goal wait.
+Follow the [compatibility fallback](references/design-patterns.md#owned-persistent-goal-wait) only when current goal rules explicitly permit it.
 
 Keep `research_compatibility` as the default. Preserve authority-mismatch blockers,
 manual goal blocks, and uncertain delivery state. Never retry an uncertain

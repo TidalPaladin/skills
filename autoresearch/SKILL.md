@@ -37,7 +37,7 @@ Do not set a goal token budget unless the user explicitly supplied one. Goal aut
 
 Use a repository research skill or domain adapter for the experiment mechanics. This includes commands, data, metrics, hardware, checkpoints, and events. If none exists, define and validate a minimal repository adapter before launch. Stop when required mechanics remain undefined.
 
-When an issue arises, keep the goal active and continue with the highest-value authorized attempt. Use a retry, checkpoint, preregistered fallback, component isolation, or independent work when the protocol permits it. Do not pause or block only because the preferred approach failed. Ask the user only when an essential choice, authority, or fact is missing. Mark a goal blocked only after the same condition occurs for three consecutive goal turns. Meaningful authorized work must also be unavailable. Do not confuse that condition with an owned `$notify-wake` wait.
+When an issue arises, keep the goal active and continue with the highest-value authorized attempt. Use a retry, checkpoint, preregistered fallback, component isolation, or independent work when the protocol permits it. Do not pause or block only because the preferred approach failed. Ask the user only when an essential choice, authority, or fact is missing. Mark a goal blocked only after the same condition occurs for three consecutive goal turns. Meaningful authorized work must also be unavailable. Keep the goal active while you wait for research events.
 
 
 ## Read for the Current Phase
@@ -47,7 +47,7 @@ When an issue arises, keep the goal active and continue with the highest-value a
 - Before launch, and for monitoring, recovery, retention, or adapter work, read
   [run lifecycle](references/run-lifecycle.md).
 - For qualifying wake delivery, use `$notify-wake`. It owns transport,
-  authority capture, delivery, reconciliation, and owned goal waits.
+  authority capture, delivery, reconciliation, and any permitted fallback for owned goal waits.
 
 ## Experimental Discipline
 

@@ -41,6 +41,10 @@ linting, type-checking, and test gates pass.
    Meaningful progress must require user input or an external state change.
    A resumed blocked goal starts a fresh blocked audit.
 
+Waiting for a supervised operation is valid work under an active goal.
+Keep the goal active during an interruptible wait. Do not count the wait as a blocked turn.
+After a wake, verify the result and finish any remaining work before you mark the goal complete.
+
 Do not use terminal states merely to disable Goal Mode or escape difficult work.
 A nearly exhausted budget does not establish completion. Leave a nonterminal goal active.
 

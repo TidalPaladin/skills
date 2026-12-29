@@ -231,6 +231,11 @@ test_agent_source_contract() {
   assert_contains "$SYNC_SCRIPT" "--exclude='.coverage'"
   assert_contains "$SYNC_SCRIPT" "--exclude='dist/'"
   assert_contains "$NOTIFY_WAKE_SKILL" 'preflight'
+  assert_contains "$NOTIFY_WAKE_SKILL" 'Prefer `clock.sleep`'
+  assert_contains "$NOTIFY_WAKE_SKILL" "only for the compatibility fallback"
+  assert_contains "$GOAL_SKILL" "Do not count the wait as a blocked turn"
+  assert_contains "$AUTORESEARCH_LIFECYCLE" "Do not schedule routine model checks"
+  assert_contains "$ROOT_GUIDANCE" '`clock.sleep`'
   assert_contains "$NOTIFY_WAKE_SKILL" 'turn/start'
   assert_contains "$NOTIFY_WAKE_SKILL" 'strictly more than 10 minutes'
   assert_contains "$NOTIFY_WAKE_SKILL" 'Elapsed before notification'
@@ -996,6 +1001,7 @@ test_claude_apply_exports_adapted_skills_and_agents() {
   assert_count 1 '^@AGENTS\.md$' "${claude_home}/CLAUDE.md"
   assert_not_contains "${claude_home}/AGENTS.md" 'codex-only'
   assert_not_contains "${claude_home}/AGENTS.md" 'notify-wake'
+  assert_not_contains "${claude_home}/AGENTS.md" 'clock.sleep'
   assert_not_contains "${claude_home}/AGENTS.md" 'Luna'
   assert_not_contains "${claude_home}/AGENTS.md" 'Astra'
   assert_contains "${claude_home}/AGENTS.md" 'Fable primary agents do not use `consultant`.'

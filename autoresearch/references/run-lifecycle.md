@@ -59,11 +59,22 @@ Keep research event production and attention predicates in the repository adapte
 
 Delegate wake authority capture, delivery state, reconciliation, retries, root delivery, and owned goal waits to `$notify-wake`. Make each notification reference the canonical event identifier and evidence path. Do not copy or reimplement its app-server transport. Preserve its lifecycle-versus-delivery separation, immutable elapsed evidence, trusted-payload restrictions, authority mismatch behavior, and manual goal blocks.
 
-Keep a sparse watchdog because a supervisor or host failure can prevent event production. Assign watchdog event delivery to the repository `$notify-wake` adapter or controller. A read-only monitor can report stale state but cannot deliver the event. On wake, validate the persisted terminal evidence before acting. Cancel only the terminal run's next routine check. Preserve monitoring for other active runs.
+Keep a sparse watchdog because a supervisor or host failure can prevent event production. Assign watchdog event delivery to the repository `$notify-wake` adapter or controller. A read-only monitor can report stale state but cannot deliver the event. On wake, validate the persisted terminal evidence before acting. Cancel any pending check for that terminal run only. Preserve monitoring for other active runs.
 
 ## Monitoring Cadence
 
-Use event-driven terminal notifications with sparse polling as a fallback. A healthy run should need no more than five routine checks, including startup, progress, and planned terminal verification. A terminal wake is not a poll.
+Verify supervisor startup and controller registration. Have the controller confirm initial progress.
+Finish other useful work. Keep the goal active and use an interruptible wait when available.
+Let the controller detect milestones, stalls, supervisor loss, and completion.
+Do not schedule routine model checks while delivery is reliable.
+On user input, reassess the plan. On an event, verify the source record before you act.
+At a safety deadline, check controller health and recover delivery if necessary.
+
+### Bounded Fallback
+
+Use the following schedule only when event delivery is unavailable and polling is authorized.
+Plan at most five routine checks, including startup, progress, and terminal verification.
+An event does not count as a poll.
 
 At every check, report the timestamp, progress, elapsed wall time, rate, resource status, and next check with its reason. Check shortly after launch to detect startup failures. Use a bounded adapter interval until the first positive progress delta. Require the adapter to define a monotonic scalar progress counter and its planned terminal value. After every positive progress delta, calculate:
 
