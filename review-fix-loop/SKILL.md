@@ -124,11 +124,17 @@ API, dependency, or behavior change exceeds the scope already authorized.
 When a round returns `clean`, verify the repository's required gates for that state.
 Reuse passing results when no relevant input has changed. Prefer project-defined Make targets.
 
-Any edit after the clean review, including an edit made by a formatter or validation fix, invalidates that result. Run another review round before declaring the scope clean. If no edit occurs and all required checks pass, the goal is complete.
+Any edit after a clean review or a justified early stop invalidates that result.
+This includes formatting and validation fixes. Repeat the review and gates within the cap.
+If no rounds remain, report `limit_reached`.
 
 If this workflow created the goal and no required work remains, call `update_goal` with `status=complete`. When the workflow reused a broader existing goal, leave it active unless that complete objective is also achieved. Never mark an unfinished goal complete merely to exit the loop.
 
 ## Stop Early on Judgment
+
+Stop early only if the files still match the last completed review.
+After any fix, run another Codex round within the cap before you stop early.
+If no rounds remain, report `limit_reached` and identify any unreviewed changes.
 
 You can stop before a clean round when the remaining findings show diminishing returns, for example:
 
@@ -136,14 +142,15 @@ You can stop before a clean round when the remaining findings show diminishing r
 - the reviewer raises findings again that you rejected with a concrete reason.
 - the findings ask for scope or behavior changes outside the task.
 
-Do not stop early while a verified P0 or P1 finding is still open. An early stop is not a clean review. Run the repository gates, then report `stopped_early` with the reason and every open finding with its disposition. A justified early stop with passing gates completes a goal that this workflow created.
+Do not stop early while a verified P0 or P1 finding is still open. An early stop is not a clean review. Run the repository gates, then report `stopped_early` with the reason and every open finding with its disposition. A justified early stop with unchanged files and passing gates completes a goal that this workflow created.
 
 ## Handle Stops and Failures
 
 - `findings`: Fix verified findings in the main task, validate them, and continue.
 - `clean`: Run the full project gates. Review again after any subsequent edit.
 - `limit_reached`: For an agent-selected cap, extend the cap and continue, or stop. For a user-fixed cap, stop. Do not make another fix that cannot receive a confirming review.
-- Retry a clearly transient process failure once. If Codex still fails, stop without counting the round.
+- The runner retries a clearly transient process failure once.
+  If the runner reports failure, stop without counting the round. Do not retry it yourself.
 - Codex configuration, authentication, unavailable-model, and malformed-output failures: Stop on the first failure. Do not change models or weaken the read-only controls.
 
 An iteration limit or first failure does not establish a terminal goal state.

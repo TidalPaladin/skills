@@ -170,7 +170,8 @@ Inspect git diff, git diff --cached, and every path reported by git ls-files
 The selected base ref is {base_ref}. Inspect git diff {merge_base} for the net
 tracked changes, and inspect every path reported by git ls-files --others
 --exclude-standard. Include committed, staged, unstaged, and untracked changes
-in this session pass.
+in this session pass. Inspect git diff --cached for staged changes and
+git diff for unstaged changes separately, even when the net diff is empty.
 
 {output_contract}"""
     raise ReviewLoopError(f"Unsupported review target: {target!r}")
@@ -626,7 +627,8 @@ def execute_round(state_file: Path) -> JsonObject:
 
     repo = Path(cast(str, state["repo"]))
     selected_scope = cast(SelectedScope, state["selected_scope"])
-    if selected_scope == "uncommitted" and not is_dirty(repo):
+    dirty = is_dirty(repo)  # Verify Git access before either review scope.
+    if selected_scope == "uncommitted" and not dirty:
         state.update(status="clean", last_findings=[], review_targets=[])
         _write_json(state_file, state)
         return _result(state, "clean", [])

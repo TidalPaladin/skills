@@ -220,6 +220,7 @@ def test_review_prompt_uses_pinned_merge_base(runner: ModuleType) -> None:
     assert prompt.startswith("Review all current repository changes")
     assert "main" in prompt
     assert "a" * 40 in prompt
+    assert "git diff --cached" in prompt and "git diff for unstaged" in prompt
     assert "staged, unstaged, and untracked" in prompt
 
 
@@ -1066,9 +1067,39 @@ def test_skill_variants_use_one_codex_reviewer() -> None:
         assert "--cap-source agent" in text and "--cap-source user" in text
         assert 'run_review.py" extend' in text
         assert "## Review" in text
+        assert "The runner retries a clearly transient process failure once." in text
+        assert (
+            "Stop early only if the files still match the last completed review."
+            in text
+        )
+        assert (
+            "Any edit after a clean review or a justified early stop invalidates that result."
+            in text
+        )
     for path in (SKILL_ROOT / "SKILL.md", CLAUDE_SKILL_PATH):
         assert "disable-model-invocation" not in frontmatter(path)
     assert "allow_implicit_invocation: true" in interface
     assert "code-review high" not in claude_text
     assert "run_review_claude.py" not in claude_text
     assert not (CLAUDE_SKILL_PATH.parent / "scripts").exists()
+
+
+def test_session_checks_git_before_starting_review(
+    runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = create_repository(tmp_path, feature_commit=True)
+    state = init_state(
+        runner, repo, tmp_path, requested_scope="session", explicit_base="main"
+    )
+    path = Path(state["state_file"])
+    index = tmp_path / "broken-index"
+    index.write_bytes(b"invalid")
+    monkeypatch.setenv("GIT_INDEX_FILE", str(index))
+    monkeypatch.setattr(
+        runner,
+        "run_structured_review",
+        lambda **kwargs: pytest.fail("unexpected review"),
+    )
+    with pytest.raises(runner.ReviewLoopError):
+        runner.execute_round(path)
+    assert json.loads(path.read_text(encoding="utf-8")) == state

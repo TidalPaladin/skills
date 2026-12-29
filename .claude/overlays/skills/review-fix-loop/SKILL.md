@@ -111,6 +111,10 @@ API, dependency, or behavior change exceeds the scope already authorized.
 
 ## Stop Early on Judgment
 
+Stop early only if the files still match the last completed review.
+After any fix, run another Codex round within the cap before you stop early.
+If no rounds remain, report `limit_reached` and identify any unreviewed changes.
+
 You can stop before a clean round when the remaining findings show diminishing returns, for example:
 
 - only P2 or P3 findings about style or preference remain.
@@ -124,7 +128,7 @@ Do not stop early while a verified P0 or P1 finding is still open. An early stop
 After a clean round or a justified early stop, verify the repository's required gates for that state.
 Reuse passing results when no relevant input has changed. Prefer project-defined Make targets.
 
-Any edit after a clean review invalidates that result.
+Any edit after a clean review or a justified early stop invalidates that result.
 Repeat the review and gates within the cap. Otherwise report `limit_reached`.
 When no work remains and the gates pass, mark the loop task complete.
 
@@ -133,7 +137,8 @@ When no work remains and the gates pass, mark the loop task complete.
 - `findings`: Fix verified findings in the main session, validate them, and continue.
 - `clean`: Run the full project gates. Review again after any subsequent edit.
 - `limit_reached`: For an agent-selected cap, extend the cap and continue, or stop. For a user-fixed cap, stop. Do not make another fix that cannot receive a confirming review.
-- Retry a clearly transient process failure once. If Codex still fails, stop without counting the round.
+- The runner retries a clearly transient process failure once.
+  If the runner reports failure, stop without counting the round. Do not retry it yourself.
 - Codex configuration, authentication, unavailable-model, and malformed-output failures: Stop on the first failure. Do not change models or weaken the read-only controls.
 
 An iteration limit or a loop-stopping failure leaves the loop task open. Report the blocker.
