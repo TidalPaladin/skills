@@ -13,9 +13,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: "24.18.0"
-  PYTHON_VERSION: "3.14.5"
-  UV_VERSION: "0.11.18"
+  NODE_VERSION: "24.24.0"
+  PYTHON_VERSION: "3.14.11"
+  UV_VERSION: "0.14.0"
   UV_NO_PROGRESS: "1"
 
 jobs:
@@ -25,19 +25,19 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
           python-version: ${{ env.PYTHON_VERSION }}
           version: ${{ env.UV_VERSION }}
 
       - name: Install Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false

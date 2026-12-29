@@ -58,7 +58,7 @@ Use this order:
 6. Bind the immutable target and attempt IDs atomically and claim matching early events.
 7. Reconcile current source state.
 8. Persist any already-observed event.
-9. Enter owned goal wait if the active goal has no immediate work until the next event.
+9. Verify startup and controller health. Handle any pending event before you wait.
 
 If an API returns its target ID only after dispatch, require lookup by a stable correlation ID or a durable authenticated early-event inbox. Do not dispatch work that can become unidentifiable after a lost acknowledgment.
 
@@ -66,13 +66,35 @@ For existing work, reject mutable names, broad filters, and "latest" selectors. 
 
 After restart, read only exact registered v2 roots. Preserve accepted deliveries, reconcile in-flight requests, retry due events, and close source-complete watches that do not require attention.
 
+## Interruptible Wait
+
+Check the tools in the current session. A CLI version alone cannot establish support.
+Prefer `clock.sleep` if user input and `turn/steer` can interrupt it.
+Keep the current turn open and any active goal active. Do not acquire a `NotifyWaitLease`.
+Keep the supervisor, watchdog, event records, and delivery retries independent of the turn.
+
+Finish useful work first. Check for early completion and pending input.
+Select a deadline for a specific risk, such as loss of the controller.
+Sleep for the shorter of the remaining time and the tool limit.
+If only the tool limit expires, continue the wait without a routine status check.
+
+Handle new instructions immediately. For a lifecycle event, verify the exact target and source record.
+At a safety deadline, check the source and controller. Recover a failed watch before you rely on it again.
+Resume the wait if work continues and no action is due.
+A timeout alone proves neither success nor failure.
+
 ## Owned Persistent-Goal Wait
 
-An active persistent goal can schedule another model turn after the current turn ends. Enter notify wait after the controller is durable when:
+Use this compatibility fallback only when interruptible waits are unavailable.
+An active goal can schedule another turn after the current turn ends.
+Use `wait WATCH_ID` only if all these conditions hold:
 
-- the goal is `active`;
-- no implementation, analysis, state transition, or other immediate work remains;
-- the goal API permits `blocked`.
+- The controller is durable and no immediate work remains.
+- The goal is active and the delivery policy permits reactivation.
+- The goal API and current instructions explicitly permit blocking for a wait.
+
+A `blocked` field alone does not grant permission. If any condition fails, preserve goal state.
+Use an ordinary bounded wait or authorized idle delivery when available.
 
 Record a prepared `NotifyWaitLease` before changing the goal. The lease contains the task and loop identities, source IDs, goal `createdAt`, objective hash, token budget, and pre-transition `updatedAt`. Set the goal to `blocked`, then claim ownership only after the response confirms the same goal with its new blocked `updatedAt`.
 
@@ -156,7 +178,7 @@ Reconcile through `thread/read` with `includeTurns: true`. A matching `userMessa
 
 Retain accepted event IDs for at least the provider replay horizon and watch-retention period. Retain unmatched authenticated early events through registration and recovery.
 
-## Codex 0.146.0 Delivery
+## Codex App-Server Delivery
 
 The shared runtime, not repository adapters, owns app-server delivery:
 
@@ -218,7 +240,8 @@ Reject a design unless it answers:
 - Where is the exact registered v2 root?
 - How are duplicates, concurrent delivery, retries, and restarts handled?
 - How is uncertain acceptance reconciled without a blind resend?
-- When does the active goal enter owned wait?
+- Can user input and controller events interrupt the wait?
+- What permits the owned wait fallback?
 - How are manual goal blocks distinguished from owned notify waits?
 - What non-atomic race does the selected policy accept?
 - Does root delivery omit model and effort?
@@ -232,7 +255,7 @@ Reject a design unless it answers:
 | Scenario | Required result |
 |---|---|
 | Success needs analysis | One accepted wake followed by source-backed analysis |
-| Success completes the objective | Durable silent close |
+| Success needs no follow-up | Close silently. |
 | Failure, timeout, cancellation, or stall | One durable attention event and accepted wake |
 | Automatic use estimated at 10 minutes or less, or unknown | Do not arm notify-wake; use an ordinary wait or bounded status check |
 | Delivered wake | Include fixed elapsed seconds from operation or observation start to terminal event |
@@ -241,6 +264,7 @@ Reject a design unless it answers:
 | Idle root task, compatibility policy | Root `turn/start` without model or effort |
 | Idle root task, strict policy | Event remains blocked |
 | Active task | `turn/steer` with exact `expectedTurnId` |
+| Healthy controller and interruptible wait | Keep the goal active. Sleep without a lease. |
 | Exact owned blocked goal | Activate, verify, deliver, then release |
 | Manual, changed, or uncertain blocked goal | Preserve it without activation |
 | Explicit wake rejection after activation | Restore blocked and renew ownership |

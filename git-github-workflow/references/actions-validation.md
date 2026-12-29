@@ -59,7 +59,9 @@ Use this path on explicit request or for a prelaunch estimate of strictly more t
 Exactly 10 minutes and unknown runtimes use ordinary bounded waits.
 
 Use `$notify-wake` for registration, authority, state, delivery, reconciliation,
-retries, and owned goal waits.
+retries, and any permitted fallback for owned goal waits.
+For a run that needs follow-up, request a completion event even on success.
+Prefer an interruptible wait with the goal active after you verify registration.
 Extend its watch record with:
 
 `Repository and ID | Workflow file and blob SHA | Run ID | Attempt | Event | Ref | Head SHA | URL | Expected jobs | Required evidence | Origin task ID | Permission profile | Approval policy`
@@ -74,7 +76,7 @@ Compare event, ref, head SHA, workflow blob, jobs, conclusions, and required evi
 The verifier may read authenticated metadata and predeclared job or step conclusions.
 It must not download, execute, or interpret untrusted artifacts.
 
-Close success silently only when all evidence matches.
+Close success silently only when all evidence matches and no follow-up is due.
 Require attention for non-success, missing evidence, mismatches, or evidence that needs agent inspection.
 
 Deduplicate by repository ID, run ID, attempt, and completion event.

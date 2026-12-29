@@ -67,7 +67,7 @@ assert_not_contains() {
 readonly PYTHON_VERSION="$(
   sed -n 's/^requires-python = "==\([^"]*\)"$/\1/p' "$PROJECT_CONFIG"
 )"
-[[ "$PYTHON_VERSION" == "3.14.5" ]] ||
+[[ "$PYTHON_VERSION" == "3.14.11" ]] ||
   fail "CI must use a Python release available for Linux x64 and macOS Arm64"
 
 assert_contains "${CI_SCRIPT}" "readonly PYTHON_VERSION=\"${PYTHON_VERSION}\""
@@ -108,10 +108,10 @@ assert_contains \
 assert_contains \
   "${CI_SCRIPT}" \
   'run_notify_wake_tool "$PYTHON_VERSION" python -m build --installer uv'
-assert_contains "${NOTIFY_WAKE_PROJECT}" '"websockets==16.1.1"'
+assert_contains "${NOTIFY_WAKE_PROJECT}" '"websockets==17.4"'
 assert_contains "${NOTIFY_WAKE_PROJECT}" 'fail_under = 90'
 assert_contains "${PROJECT_CONFIG}" '"pytest-cov==7.1.0"'
-assert_contains "${PROJECT_CONFIG}" '"pyyaml==6.0.3"'
+assert_contains "${PROJECT_CONFIG}" '"pyyaml==6.0.5"'
 [[ -x "${EMEND_CHECKER}" ]] || fail "the ASD-STE100 checker must be executable"
 [[ -f "${EMEND_TEST}" ]] || fail "the ASD-STE100 checker tests must exist"
 assert_contains "${CI_SCRIPT}" "npm ci --ignore-scripts"

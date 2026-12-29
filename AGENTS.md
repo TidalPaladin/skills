@@ -99,7 +99,12 @@ which authorized operations are needed.
 - Invoke `$notify-wake` automatically only for operations
   estimated before launch to take strictly more than 10 minutes.
   Explicit invocation bypasses that duration gate. Use ordinary waits for other work.
-  Follow the skill's locked CLI, preflight, authority, and owned-wait requirements.
+  Follow the skill's locked CLI, preflight, and authority requirements.
+- For long operations, prefer durable notifications and interruptible waits.
+  Verify startup and watch registration. Finish other useful work.
+  Leave existing active goals unchanged. Use `clock.sleep` when events can interrupt it.
+  Resume on user input, an event, or a safety deadline.
+  Avoid routine model polling while the controller is healthy.
   Never change the active root model for a cheaper wake or relay.
 <!-- /codex-only -->
 
