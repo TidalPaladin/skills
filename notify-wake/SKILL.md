@@ -73,7 +73,8 @@ Use `--format json` for automation. The CLI returns `0` for success, `1` when du
 ## Completion and Recovery
 
 Before launch, define the exact target, attention predicate, deadline, and fallback.
-If success requires follow-up, select `--wake-on always`.
+For `run`, select `--wake-on always` if success requires follow-up.
+`attach` always reports terminal outcomes and does not accept `--wake-on`.
 Let the bundled controller capture authority, persist the watch, bind the target,
 and reconcile registration races. Return control only after the controller is durable.
 

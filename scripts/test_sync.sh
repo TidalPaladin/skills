@@ -232,6 +232,7 @@ test_agent_source_contract() {
   assert_contains "$SYNC_SCRIPT" "--exclude='dist/'"
   assert_contains "$NOTIFY_WAKE_SKILL" 'preflight'
   assert_contains "$NOTIFY_WAKE_SKILL" 'Prefer `clock.sleep`'
+  assert_contains "$NOTIFY_WAKE_SKILL" '`attach` always reports terminal outcomes'
   assert_contains "$NOTIFY_WAKE_SKILL" "only for the compatibility fallback"
   assert_contains "$GOAL_SKILL" "Do not count the wait as a blocked turn"
   assert_contains "$AUTORESEARCH_LIFECYCLE" "Do not schedule routine model checks"
