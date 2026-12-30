@@ -1,11 +1,13 @@
 ---
 name: review-fix-loop
-description: Review and fix local changes with Claude and Codex reviewers until clean, capped, or judged complete. Use before every pull request, for complex or risky changes before handoff, or when the user asks for a review-fix loop or local review.
+description: Review and fix local changes with one Codex reviewer per round. Use before every pull request and before handoff of complex or risky changes. Also use for a requested local review or review-fix loop.
 ---
 
 # Review Fix Loop
 
-Use isolated, read-only reviewers from two model families, Claude and Codex, to inspect a pinned Git scope. Verify and fix each valid finding in the main session, then ask new reviewers to inspect the updated scope. End with one native `code-review` pass.
+Use one Codex reviewer per round to inspect the pinned Git scope.
+Verify and fix each valid finding in the main task.
+Start a fresh review for the next round.
 
 Claude Code has no native persistent goal. Track the loop in the session task list: one task for the loop objective, updated after each round. Do not mark it complete until the stop conditions below are met.
 
@@ -26,8 +28,7 @@ Accept these user-facing inputs:
 - `scope=session`: Review the current branch relative to a base. Also review current uncommitted changes when the working tree is dirty.
 - `base=<ref>`: Override session base selection. It has no effect on uncommitted scope.
 - `max-iterations=<N>`: A user-fixed positive integer cap. Without this input, you select the cap. See [Select the Review Depth](#select-the-review-depth).
-- `reviewers=both`: Default. Use the Claude and Codex reviewers. `reviewers=claude` uses only the same-family reviewer.
-- `claude-model=<model>` and `codex-model=<model>`: Override a reviewer model for this loop.
+- `codex-model=<model>`: Override the Codex model for this loop.
 
 Initialize once. The runner pins the selected scope for the rest of the loop. Do not switch scope after fixes change working-tree state.
 
@@ -50,13 +51,17 @@ Set `SKILL_DIR` to this skill's directory. Run:
 ```bash
 uv run --no-project python "$SKILL_DIR/scripts/run_review.py" init \
   --repo "$PWD" \
-  --host claude \
   --scope auto \
   --max-iterations <N> \
   --cap-source agent
 ```
 
-`--host claude` identifies the same-family reviewer. Set `<N>` to the cap that you selected, or to the user's value with `--cap-source user`. For a pull request review, pass `--scope session` and set `--base` to the verified pull request target branch. Otherwise pass `--base <ref>` only when the user supplied it. Pass `--reviewers <value>`, `--claude-model <model>`, or `--codex-model <model>` only when the user supplied that value. Read the returned JSON and retain `state_file`, `cap_source`, `selected_scope`, `base_ref`, `merge_base`, `active_reviewers`, and `fallback`. The state and reviewer artifacts are private temporary files unless `--state-root` is supplied for testing.
+Set `<N>` to the cap that you selected, or to the user's value with `--cap-source user`. For a pull request review, pass `--scope session` and set `--base` to the verified pull request target branch. Otherwise pass `--base <ref>` only when the user supplied it. Pass `--codex-model <model>` only when the user supplies it.
+Retain `state_file`, `cap_source`, `selected_scope`, `base_ref`, and `merge_base` from the JSON result.
+The runner stores state and artifacts in a private temporary directory unless tests specify `--state-root`.
+
+If the runner rejects an older multi-reviewer state, preserve the original scope and cap.
+Start a new loop only for the remaining rounds.
 
 ## Run One Review Round
 
@@ -67,14 +72,16 @@ uv run --no-project python "$SKILL_DIR/scripts/run_review.py" review \
   --state-file <state_file>
 ```
 
-The runner runs every active reviewer concurrently. Each reviewer is ephemeral, read-only, and bound to the schema in `references/review-result.schema.json`. All reviewers get the same scope-specific prompt.
+The runner starts one ephemeral `codex exec` process with high reasoning effort.
+It uses the configured Codex model unless the user specifies an override.
+Keep the read-only sandbox, disabled approvals, JSON events, and `--output-schema`.
+Use `references/review-result.schema.json` for the result.
+Do not substitute `codex exec review`, which does not forward the schema.
 
-- Claude: headless `claude -p` with model `opus`, unless `claude-model` overrides it, and high effort. It has only read-only tools (`Read`, `Grep`, `Glob`, and read-only `git` commands), `dontAsk` permissions, no session persistence, and `--json-schema`.
-- Codex: `codex exec` with the model from the user's Codex configuration, unless `codex-model` overrides it, and high reasoning effort. It uses a read-only sandbox, no approvals, JSON events, and `--output-schema`.
-
-Do not replace this command with a subagent or an interactive review. The headless reviewers keep the review isolated from the main session and enforce the schema.
-
-For session scope, every round includes the base review. A dirty working tree adds an uncommitted review. Each active reviewer runs each target. The runner merges all passes, deduplicates by normalized file path, line range, and title, and records sources such as `claude:base` and `codex:uncommitted`. Each finding's `reviewers` field lists every family that reported it or an overlapping range in the same file. Agreement between families can help you set the order of work. It does not replace verification.
+For session scope, one pass covers all changes from the pinned merge base through the working tree.
+Include committed, staged, unstaged, and untracked changes in that pass.
+Do not start a separate review for local changes or add a final reviewer.
+For uncommitted scope, review only staged, unstaged, and untracked changes.
 
 To raise an agent-selected cap, run:
 
@@ -86,17 +93,8 @@ uv run --no-project python "$SKILL_DIR/scripts/run_review.py" extend \
 
 `<M>` must be greater than the current cap. The runner refuses to extend a user-fixed cap.
 
-## Fall Back to the Same Family
-
-The loop continues with the Claude reviewer when the Codex reviewer is not available:
-
-- At initialization, a missing `codex` CLI removes the Codex reviewer.
-- During a round, a Codex reviewer failure removes the Codex reviewer for the rest of the loop. This includes authentication, unavailable-model, configuration, and malformed-output failures, and a second transient failure. The round still counts when all Claude passes return valid output.
-- A Claude reviewer failure stops the loop, and the round does not count.
-
-The runner records each removal in `fallback` with the round and the reason. It never substitutes a different model in the same family. Report a loop with a non-empty `fallback` as a single-family review from that point. Do not call it a cross-family review.
-
-A nested reviewer CLI needs network access and write access to its configuration directory. If a reviewer fails because the sandbox blocks that access, run the runner command again outside the sandbox when your permissions allow it. Use the fallback only when that is unavailable or denied. Do not weaken the reviewer's read-only controls.
+The Codex CLI requires network access and write access to its configuration directory.
+If Codex is unavailable, stop and report the failure. Do not substitute another reviewer.
 
 ## Verify and Fix Findings
 
@@ -113,10 +111,14 @@ API, dependency, or behavior change exceeds the scope already authorized.
 
 ## Stop Early on Judgment
 
+Stop early only if the files still match the last completed review.
+After any fix, run another Codex round within the cap before you stop early.
+If no rounds remain, report `limit_reached` and identify any unreviewed changes.
+
 You can stop before a clean round when the remaining findings show diminishing returns, for example:
 
 - only P2 or P3 findings about style or preference remain.
-- reviewers raise findings again that you rejected with a concrete reason.
+- the reviewer raises findings again that you rejected with a concrete reason.
 - the findings ask for scope or behavior changes outside the task.
 
 Do not stop early while a verified P0 or P1 finding is still open. An early stop is not a clean review. Report `stopped_early` with the reason and every open finding with its disposition.
@@ -126,17 +128,18 @@ Do not stop early while a verified P0 or P1 finding is still open. An early stop
 After a clean round or a justified early stop, verify the repository's required gates for that state.
 Reuse passing results when no relevant input has changed. Prefer project-defined Make targets.
 
-Then run the final gate once: invoke `code-review high` through the Skill tool on the same scope. Verify each of its findings as above.
-
-Any edit after the clean review or the final gate, including an edit made by a formatter or validation fix, invalidates that result. If iterations remain, or the cap is agent-selected and you extend it, run another loop round, and then repeat the gates and the final gate. Otherwise report `limit_reached`. If no edit occurs and all required checks pass, mark the loop task complete.
+Any edit after a clean review or a justified early stop invalidates that result.
+Repeat the review and gates within the cap. Otherwise report `limit_reached`.
+When no work remains and the gates pass, mark the loop task complete.
 
 ## Handle Stops and Failures
 
 - `findings`: Fix verified findings in the main session, validate them, and continue.
-- `clean`: Run the full project gates and the final gate. Review again after any subsequent edit.
+- `clean`: Run the full project gates. Review again after any subsequent edit.
 - `limit_reached`: For an agent-selected cap, extend the cap and continue, or stop. For a user-fixed cap, stop. Do not make another fix that cannot receive a confirming review.
-- Reviewer failure: The runner retries one clearly transient process failure without consuming an iteration. A Codex failure after that falls back to the Claude reviewer. A Claude failure stops the loop.
-- Claude configuration, authentication, unavailable-model, and malformed-output failures: Stop on the first failure. Do not change models or weaken the read-only controls.
+- The runner retries a clearly transient process failure once.
+  If the runner reports failure, stop without counting the round. Do not retry it yourself.
+- Codex configuration, authentication, unavailable-model, and malformed-output failures: Stop on the first failure. Do not change models or weaken the read-only controls.
 
 An iteration limit or a loop-stopping failure leaves the loop task open. Report the blocker.
 
@@ -146,8 +149,12 @@ Do not stage, commit, push, publish, or fetch while using this skill. Repository
 
 This skill does not write to GitHub. The workflow that creates or updates the pull request uses the result of this skill:
 
-- Write the number of completed rounds, the active reviewers, any fallback, the final state (`clean`, `stopped_early`, or `limit_reached`), and the reviewed head SHA in the `## Review` section of the pull request body. When the loop reviewed uncommitted changes, use the SHA of the commit that contains them. Count the rounds of all loops for the pull request.
-- When the loop stops with open findings, post one top-level comment on the pull request. For each open finding, give the priority, the file and line range, the title, and the disposition: deferred, rejected with a reason, or out of scope.
+- In `## Review`, record the total rounds across all loops, the Codex reviewer, and the reviewed head SHA.
+  Include the final state (`clean`, `stopped_early`, or `limit_reached`).
+  For uncommitted changes, use the SHA of the commit that contains them.
+- If findings remain open, post one top-level PR comment.
+  Give each finding's priority, file, line range, title, and disposition.
+  Identify deferred and out-of-scope findings. Explain each rejection.
 
 ## Report the Result
 
@@ -155,10 +162,9 @@ At handoff, report:
 
 - selected scope.
 - selected base ref and merge-base SHA for session scope.
-- active reviewers and each `fallback` entry with its reason.
+- the Codex reviewer and any model override.
 - completed logical iterations, the cap, and the cap source.
 - whether a clean review was confirmed, or the reason for an early stop.
-- final gate result.
 - last findings or their verified dispositions.
 - focused and full validation commands with pass, fail, or not-run state.
 - any blocker that needs user direction.

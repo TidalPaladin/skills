@@ -5,7 +5,6 @@ import json
 import shutil
 import subprocess
 import sys
-import threading
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -117,12 +116,6 @@ def review_payload(*findings: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def envelope(**fields: object) -> str:
-    return json.dumps(
-        {"type": "result", "subtype": "success", "is_error": False, **fields}
-    )
-
-
 def completed_process(
     returncode: int, stdout: str = "", stderr: str = ""
 ) -> subprocess.CompletedProcess[str]:
@@ -227,6 +220,7 @@ def test_review_prompt_uses_pinned_merge_base(runner: ModuleType) -> None:
     assert prompt.startswith("Review all current repository changes")
     assert "main" in prompt
     assert "a" * 40 in prompt
+    assert "git diff --cached" in prompt and "git diff for unstaged" in prompt
     assert "staged, unstaged, and untracked" in prompt
 
 
@@ -279,57 +273,6 @@ def test_codex_command_passes_model_override(
     )
 
     assert command[command.index("--model") + 1] == "gpt-test"
-
-
-def test_claude_command_is_headless_read_only_and_schema_bound(
-    runner: ModuleType, tmp_path: Path
-) -> None:
-    command = runner.build_review_command(
-        reviewer="claude",
-        target="uncommitted",
-        schema_path=SCHEMA_PATH,
-        output_path=tmp_path / "result.json",
-        base_ref=None,
-        merge_base=None,
-    )
-
-    assert command[:2] == ["claude", "-p"]
-    assert command[command.index("--model") + 1] == "opus"
-    assert command[command.index("--effort") + 1] == "high"
-    assert command[command.index("--permission-mode") + 1] == "dontAsk"
-    assert "--no-session-persistence" in command
-    tools = command[command.index("--tools") + 1].split(",")
-    assert "Edit" not in tools and "Write" not in tools
-    allowed = command[
-        command.index("--allowedTools") + 1 : command.index("--disallowedTools")
-    ]
-    assert all(
-        tool in {"Read", "Grep", "Glob"} or tool.startswith("Bash(git ")
-        for tool in allowed
-    )
-    schema = json.loads(command[command.index("--json-schema") + 1])
-    expected = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
-    # The Claude CLI rejects the draft 2020-12 `$schema` meta-schema reference.
-    assert "$schema" not in schema
-    assert schema == {key: value for key, value in expected.items() if key != "$schema"}
-    assert command[-2] == "--"
-    assert "staged, unstaged, and untracked" in command[-1]
-
-
-def test_claude_command_passes_model_override(
-    runner: ModuleType, tmp_path: Path
-) -> None:
-    command = runner.build_review_command(
-        reviewer="claude",
-        target="uncommitted",
-        schema_path=SCHEMA_PATH,
-        output_path=tmp_path / "result.json",
-        base_ref=None,
-        merge_base=None,
-        model="sonnet",
-    )
-
-    assert command[command.index("--model") + 1] == "sonnet"
 
 
 def test_build_review_command_rejects_unknown_reviewer(
@@ -427,55 +370,14 @@ def test_merge_results_preserves_highest_priority_across_duplicates(
     merged = runner.merge_results(
         [
             ("codex:base", review_payload(urgent)),
-            ("claude:base", review_payload(detailed)),
+            ("codex:base", review_payload(detailed)),
         ]
     )
 
     assert merged["findings"][0]["body"] == "Detailed body"
     assert merged["findings"][0]["priority"] == "P0"
     assert merged["findings"][0]["title"] == "[P0] Preserve the invariant"
-    assert merged["findings"][0]["reviewers"] == ["codex", "claude"]
-
-
-def test_merge_results_marks_overlapping_findings_from_both_families(
-    runner: ModuleType,
-) -> None:
-    codex_finding = finding(title="[P1] Off-by-one in loop", line_start=3, line_end=6)
-    claude_finding = finding(
-        title="[P1] Loop skips the last element", line_start=5, line_end=9
-    )
-    separate = finding(title="[P2] Unrelated", priority="P2", file=OTHER_FILE)
-
-    merged = runner.merge_results(
-        [
-            ("codex:base", review_payload(codex_finding, separate)),
-            ("claude:base", review_payload(claude_finding)),
-        ]
-    )
-
-    reviewers = {item["title"]: item["reviewers"] for item in merged["findings"]}
-    assert reviewers == {
-        "[P1] Off-by-one in loop": ["codex", "claude"],
-        "[P1] Loop skips the last element": ["codex", "claude"],
-        "[P2] Unrelated": ["codex"],
-    }
-
-
-def test_merge_results_keeps_adjacent_ranges_separate(runner: ModuleType) -> None:
-    merged = runner.merge_results(
-        [
-            ("codex:base", review_payload(finding(line_start=1, line_end=2))),
-            (
-                "claude:base",
-                review_payload(finding(title="[P1] Other", line_start=3, line_end=4)),
-            ),
-        ]
-    )
-
-    assert [item["reviewers"] for item in merged["findings"]] == [
-        ["codex"],
-        ["claude"],
-    ]
+    assert merged["findings"][0]["reviewers"] == ["codex"]
 
 
 def test_initialize_state_pins_auto_uncommitted_scope(
@@ -492,38 +394,47 @@ def test_initialize_state_pins_auto_uncommitted_scope(
     assert Path(state["state_file"]).is_file()
 
 
-def test_initialize_state_records_host_reviewers_and_models(
-    runner: ModuleType, tmp_path: Path
+def test_initialize_state_checks_only_codex(
+    runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = create_repository(tmp_path)
+    probes: list[str] = []
 
-    state = init_state(
-        runner, repo, tmp_path, host="claude", models={"codex": "gpt-test"}
-    )
+    def available(name: str) -> bool:
+        probes.append(name)
+        return True
 
-    assert state["version"] == 2
-    assert state["host"] == "claude"
-    assert state["active_reviewers"] == ["claude", "codex"]
-    assert state["models"] == {"codex": "gpt-test"}
-    assert state["fallback"] == []
-
-
-def test_initialize_state_accepts_host_only_reviewers(
-    runner: ModuleType, tmp_path: Path
-) -> None:
-    repo = create_repository(tmp_path)
-
-    state = init_state(runner, repo, tmp_path, reviewers=("codex",))
-
+    monkeypatch.setattr(runner, "cli_available", available)
+    state = init_state(runner, repo, tmp_path, models={"codex": "gpt-test"})
+    assert probes == ["codex"]
     assert state["active_reviewers"] == ["codex"]
-    assert state["fallback"] == []
+    assert state["models"] == {"codex": "gpt-test"}
+
+
+def test_old_multi_reviewer_state_cannot_start_a_round(
+    runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = create_repository(tmp_path)
+    state = init_state(
+        runner, repo, tmp_path, requested_scope="session", explicit_base="main"
+    )
+    state["active_reviewers"] = ["codex", "claude"]
+    path = Path(state["state_file"])
+    path.write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(
+        runner,
+        "run_structured_review",
+        lambda **kwargs: pytest.fail("unexpected review"),
+    )
+    with pytest.raises(runner.ReviewLoopError, match="Codex-only"):
+        runner.execute_round(path)
 
 
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
         ({"host": "gemini"}, "host"),
-        ({"reviewers": ("claude",)}, "must include the host"),
+        ({"reviewers": ("claude",)}, "Unsupported reviewer"),
         ({"reviewers": ("codex", "gemini")}, "Unsupported reviewer"),
         ({"models": {"gemini": "x"}}, "Unsupported reviewer"),
         ({"models": {"codex": " "}}, "model"),
@@ -538,29 +449,14 @@ def test_initialize_state_rejects_invalid_reviewer_configuration(
         init_state(runner, repo, tmp_path, **overrides)
 
 
-def test_initialize_state_falls_back_when_other_family_cli_is_missing(
-    runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = create_repository(tmp_path)
-    monkeypatch.setattr(runner, "cli_available", lambda reviewer: reviewer == "codex")
-
-    state = init_state(runner, repo, tmp_path)
-
-    assert state["active_reviewers"] == ["codex"]
-    assert len(state["fallback"]) == 1
-    assert state["fallback"][0]["reviewer"] == "claude"
-    assert state["fallback"][0]["round"] == 0
-    assert "not found" in state["fallback"][0]["reason"]
-
-
 def test_initialize_state_fails_when_host_cli_is_missing(
     runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = create_repository(tmp_path)
-    monkeypatch.setattr(runner, "cli_available", lambda reviewer: reviewer == "codex")
+    monkeypatch.setattr(runner, "cli_available", lambda reviewer: reviewer == "claude")
 
-    with pytest.raises(runner.ReviewLoopError, match="claude CLI"):
-        init_state(runner, repo, tmp_path, host="claude")
+    with pytest.raises(runner.ReviewLoopError, match="codex CLI"):
+        init_state(runner, repo, tmp_path)
 
 
 def test_cli_available_checks_path(
@@ -625,7 +521,7 @@ def test_explicit_uncommitted_scope_does_not_fall_back(
     assert state["base_ref"] is None
 
 
-def test_session_round_runs_every_target_for_every_reviewer(
+def test_dirty_session_uses_one_codex_pass(
     runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = create_repository(tmp_path, feature_commit=True)
@@ -636,30 +532,23 @@ def test_session_round_runs_every_target_for_every_reviewer(
         tmp_path,
         requested_scope="session",
         explicit_base="main",
-        models={"claude": "sonnet"},
+        models={"codex": "gpt-test"},
     )
     observed: list[tuple[str, str, str | None]] = []
-    lock = threading.Lock()
 
     def fake_review(**kwargs: Any) -> dict[str, Any]:
-        with lock:
-            observed.append((kwargs["reviewer"], kwargs["target"], kwargs["model"]))
+        observed.append((kwargs["reviewer"], kwargs["target"], kwargs["model"]))
         return review_payload()
 
     monkeypatch.setattr(runner, "run_structured_review", fake_review)
 
     result = runner.execute_round(Path(state["state_file"]))
 
-    assert sorted(observed) == [
-        ("claude", "base", "sonnet"),
-        ("claude", "uncommitted", "sonnet"),
-        ("codex", "base", None),
-        ("codex", "uncommitted", None),
-    ]
+    assert observed == [("codex", "base", "gpt-test")]
     assert result["status"] == "clean"
     assert result["completed_iterations"] == 1
-    assert result["review_targets"] == ["base", "uncommitted"]
-    assert result["active_reviewers"] == ["codex", "claude"]
+    assert result["review_targets"] == ["base"]
+    assert result["active_reviewers"] == ["codex"]
     assert result["fallback"] == []
 
 
@@ -671,11 +560,9 @@ def test_clean_session_round_runs_only_base_review(
         runner, repo, tmp_path, requested_scope="session", explicit_base="main"
     )
     observed_targets: list[str] = []
-    lock = threading.Lock()
 
     def fake_review(**kwargs: Any) -> dict[str, Any]:
-        with lock:
-            observed_targets.append(kwargs["target"])
+        observed_targets.append(kwargs["target"])
         return review_payload()
 
     monkeypatch.setattr(runner, "run_structured_review", fake_review)
@@ -683,7 +570,7 @@ def test_clean_session_round_runs_only_base_review(
     result = runner.execute_round(Path(state["state_file"]))
 
     assert result["status"] == "clean"
-    assert observed_targets == ["base", "base"]
+    assert observed_targets == ["base"]
 
 
 def test_round_findings_record_reviewer_sources(
@@ -701,43 +588,8 @@ def test_round_findings_record_reviewer_sources(
     result = runner.execute_round(Path(state["state_file"]))
 
     sources = sorted(item["sources"][0] for item in result["findings"])
-    assert sources == ["claude:uncommitted", "codex:uncommitted"]
-    assert all(item["reviewers"] == ["codex", "claude"] for item in result["findings"])
-
-
-def test_other_family_failure_falls_back_to_host_reviewer(
-    runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = create_repository(tmp_path)
-    (repo / FEATURE_FILE).write_text(DIRTY_CONTENT, encoding="utf-8")
-    state = init_state(runner, repo, tmp_path)
-    calls: list[str] = []
-    lock = threading.Lock()
-
-    def fake_review(**kwargs: Any) -> dict[str, Any]:
-        with lock:
-            calls.append(kwargs["reviewer"])
-        if kwargs["reviewer"] == "claude":
-            raise runner.ReviewLoopError("claude uncommitted review failed: bad model")
-        return review_payload(finding())
-
-    monkeypatch.setattr(runner, "run_structured_review", fake_review)
-
-    first = runner.execute_round(Path(state["state_file"]))
-    second = runner.execute_round(Path(state["state_file"]))
-
-    assert first["status"] == "findings"
-    assert first["completed_iterations"] == 1
-    assert first["active_reviewers"] == ["codex"]
-    assert first["fallback"] == [
-        {
-            "reviewer": "claude",
-            "round": 1,
-            "reason": "claude uncommitted review failed: bad model",
-        }
-    ]
-    assert second["completed_iterations"] == 2
-    assert sorted(calls) == ["claude", "codex", "codex"]
+    assert sources == ["codex:uncommitted"]
+    assert all(item["reviewers"] == ["codex"] for item in result["findings"])
 
 
 def test_host_failure_stops_without_consuming_iteration(
@@ -750,20 +602,16 @@ def test_host_failure_stops_without_consuming_iteration(
     )
 
     def fake_review(**kwargs: Any) -> dict[str, Any]:
-        if kwargs["reviewer"] == "codex" and kwargs["target"] == "uncommitted":
-            raise runner.ReviewLoopError("codex uncommitted review failed")
-        if kwargs["reviewer"] == "claude":
-            raise runner.ReviewLoopError("claude base review failed")
-        return review_payload()
+        raise runner.ReviewLoopError("codex base review failed")
 
     monkeypatch.setattr(runner, "run_structured_review", fake_review)
 
-    with pytest.raises(runner.ReviewLoopError, match="codex uncommitted review failed"):
+    with pytest.raises(runner.ReviewLoopError, match="codex base review failed"):
         runner.execute_round(Path(state["state_file"]))
 
     persisted = json.loads(Path(state["state_file"]).read_text(encoding="utf-8"))
     assert persisted["completed_iterations"] == 0
-    assert persisted["active_reviewers"] == ["codex", "claude"]
+    assert persisted["active_reviewers"] == ["codex"]
     assert persisted["fallback"] == []
 
 
@@ -776,12 +624,10 @@ def test_iteration_cap_is_reported_without_extra_review(
         runner, repo, tmp_path, requested_scope="uncommitted", max_iterations=1
     )
     call_count = 0
-    lock = threading.Lock()
 
     def fake_review(**kwargs: Any) -> dict[str, Any]:
         nonlocal call_count
-        with lock:
-            call_count += 1
+        call_count += 1
         return review_payload(finding())
 
     monkeypatch.setattr(runner, "run_structured_review", fake_review)
@@ -791,7 +637,7 @@ def test_iteration_cap_is_reported_without_extra_review(
 
     assert first_result["status"] == "limit_reached"
     assert second_result["status"] == "limit_reached"
-    assert call_count == 2
+    assert call_count == 1
 
 
 def test_agent_cap_extension_allows_more_rounds(
@@ -970,12 +816,10 @@ def test_codex_review_rejects_missing_or_malformed_output(
         run_review(runner, tmp_path, "codex")
 
 
-@pytest.mark.parametrize("reviewer", ["codex", "claude"])
 def test_review_stops_after_one_transient_retry(
     runner: ModuleType,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    reviewer: str,
 ) -> None:
     attempts = 0
 
@@ -988,109 +832,8 @@ def test_review_stops_after_one_transient_retry(
     monkeypatch.setattr(runner, "run_process", fake_process)
 
     with pytest.raises(runner.ReviewLoopError, match="after one retry"):
-        run_review(runner, tmp_path, reviewer)
+        run_review(runner, tmp_path, "codex")
     assert attempts == 2
-
-
-def test_claude_extract_prefers_structured_output(runner: ModuleType) -> None:
-    payload, detail = runner.extract_claude_payload(
-        envelope(structured_output=CLEAN_PAYLOAD, result="ignored"), "uncommitted"
-    )
-    assert (payload, detail) == (CLEAN_PAYLOAD, None)
-
-
-def test_claude_extract_falls_back_to_result_text(runner: ModuleType) -> None:
-    payload, _ = runner.extract_claude_payload(
-        envelope(result=json.dumps(CLEAN_PAYLOAD)), "base"
-    )
-    assert payload == CLEAN_PAYLOAD
-
-
-def test_claude_extract_reports_error_result(runner: ModuleType) -> None:
-    payload, detail = runner.extract_claude_payload(
-        envelope(is_error=True, result="API Error: overloaded"), "base"
-    )
-    assert payload is None and detail == "API Error: overloaded"
-
-
-@pytest.mark.parametrize("stdout", ["not json", envelope(result="not json"), "[]"])
-def test_claude_extract_rejects_malformed_output(
-    runner: ModuleType, stdout: str
-) -> None:
-    with pytest.raises(runner.ReviewLoopError, match="malformed|non-object"):
-        runner.extract_claude_payload(stdout, "base")
-
-
-def test_claude_review_retries_one_overloaded_result(
-    runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    responses = [
-        completed_process(0, envelope(is_error=True, result="API Error: Overloaded")),
-        completed_process(0, envelope(structured_output=CLEAN_PAYLOAD)),
-    ]
-    monkeypatch.setattr(
-        runner, "run_process", lambda *_args, **_kwargs: responses.pop(0)
-    )
-
-    result = run_review(runner, tmp_path, "claude")
-
-    assert result["status"] == "clean"
-    assert not responses
-    artifact = tmp_path / "artifacts" / "round-001-claude-uncommitted.json"
-    assert json.loads(artifact.read_text(encoding="utf-8")) == CLEAN_PAYLOAD
-
-
-def test_claude_review_stops_on_configuration_failure(
-    runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    calls: list[int] = []
-
-    def fake_process(*_args: object, **_kwargs: object) -> Any:
-        calls.append(1)
-        return completed_process(1, stderr="unknown model opus")
-
-    monkeypatch.setattr(runner, "run_process", fake_process)
-
-    with pytest.raises(
-        runner.ReviewLoopError, match="claude uncommitted.*unknown model"
-    ):
-        run_review(runner, tmp_path, "claude")
-    assert len(calls) == 1
-
-
-def test_claude_review_reports_result_message_from_failed_envelope(
-    runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    stdout = envelope(
-        is_error=True,
-        result="Failed to authenticate: OAuth session expired",
-        session_id="session-detail-that-should-not-be-reported",
-    )
-    monkeypatch.setattr(
-        runner, "run_process", lambda *_a, **_k: completed_process(1, stdout)
-    )
-
-    with pytest.raises(runner.ReviewLoopError) as error:
-        run_review(runner, tmp_path, "claude")
-
-    assert str(error.value) == (
-        "claude uncommitted review failed: "
-        "Failed to authenticate: OAuth session expired"
-    )
-
-
-def test_claude_review_rejects_invalid_structured_payload(
-    runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    bad = {"status": "clean", "findings": [{"title": "x"}]}
-    monkeypatch.setattr(
-        runner,
-        "run_process",
-        lambda *_a, **_k: completed_process(0, envelope(structured_output=bad)),
-    )
-
-    with pytest.raises(runner.ReviewLoopError):
-        run_review(runner, tmp_path, "claude")
 
 
 def test_run_process_preserves_stdout(runner: ModuleType, tmp_path: Path) -> None:
@@ -1227,10 +970,10 @@ def test_main_prints_results_and_errors(
         return {"status": "ready", "scope": kwargs["requested_scope"]}
 
     monkeypatch.setattr(runner, "initialize_state", fake_initialize)
-    assert runner.main(["init", "--repo", str(tmp_path), "--host", "claude"]) == 0
+    assert runner.main(["init", "--repo", str(tmp_path)]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "ready"
-    assert observed["host"] == "claude"
-    assert observed["reviewers"] == ("codex", "claude")
+    assert observed["host"] == "codex"
+    assert observed["reviewers"] == ("codex",)
     assert observed["max_iterations"] == DEFAULT_MAX_ITERATIONS
     assert observed["models"] == {}
     assert observed["cap_source"] == "agent"
@@ -1247,15 +990,13 @@ def test_main_prints_results_and_errors(
                 "codex",
                 "--codex-model",
                 "gpt-test",
-                "--claude-model",
-                "sonnet",
             ]
         )
         == 0
     )
     capsys.readouterr()
     assert observed["reviewers"] == ("codex",)
-    assert observed["models"] == {"codex": "gpt-test", "claude": "sonnet"}
+    assert observed["models"] == {"codex": "gpt-test"}
 
     monkeypatch.setattr(
         runner,
@@ -1305,25 +1046,60 @@ def test_main_prints_results_and_errors(
     assert "expected failure" in capsys.readouterr().err
 
 
-def test_main_requires_host(runner: ModuleType, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "option",
+    [("--reviewers", "both"), ("--reviewers", "claude"), ("--claude-model", "opus")],
+)
+def test_rejects_other_reviewers(runner: ModuleType, option: tuple[str, str]) -> None:
     with pytest.raises(SystemExit):
-        runner.main(["init", "--repo", str(tmp_path)])
+        runner.main(["init", "--host", "codex", *option])
 
 
-def test_skill_variants_pass_their_own_host_and_allow_invocation() -> None:
+def test_skill_variants_use_one_codex_reviewer() -> None:
     codex_text = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
     claude_text = CLAUDE_SKILL_PATH.read_text(encoding="utf-8")
     interface = (SKILL_ROOT / "agents" / "openai.yaml").read_text(encoding="utf-8")
 
-    assert "--host codex" in codex_text and "--host claude" not in codex_text
-    assert "--host claude" in claude_text and "--host codex" not in claude_text
+    for text in (codex_text, claude_text, interface):
+        assert "one Codex reviewer" in text
+        assert "reviewers=both" not in text and "claude-model" not in text
     for text in (codex_text, claude_text):
         assert "--cap-source agent" in text and "--cap-source user" in text
         assert 'run_review.py" extend' in text
         assert "## Review" in text
+        assert "The runner retries a clearly transient process failure once." in text
+        assert (
+            "Stop early only if the files still match the last completed review."
+            in text
+        )
+        assert (
+            "Any edit after a clean review or a justified early stop invalidates that result."
+            in text
+        )
     for path in (SKILL_ROOT / "SKILL.md", CLAUDE_SKILL_PATH):
         assert "disable-model-invocation" not in frontmatter(path)
     assert "allow_implicit_invocation: true" in interface
-    assert "code-review high" in claude_text
+    assert "code-review high" not in claude_text
     assert "run_review_claude.py" not in claude_text
     assert not (CLAUDE_SKILL_PATH.parent / "scripts").exists()
+
+
+def test_session_checks_git_before_starting_review(
+    runner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = create_repository(tmp_path, feature_commit=True)
+    state = init_state(
+        runner, repo, tmp_path, requested_scope="session", explicit_base="main"
+    )
+    path = Path(state["state_file"])
+    index = tmp_path / "broken-index"
+    index.write_bytes(b"invalid")
+    monkeypatch.setenv("GIT_INDEX_FILE", str(index))
+    monkeypatch.setattr(
+        runner,
+        "run_structured_review",
+        lambda **kwargs: pytest.fail("unexpected review"),
+    )
+    with pytest.raises(runner.ReviewLoopError):
+        runner.execute_round(path)
+    assert json.loads(path.read_text(encoding="utf-8")) == state

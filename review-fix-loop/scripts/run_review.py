@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Run one structured Codex and Claude review round for the review-fix-loop skill."""
+"""Run one structured Codex review round for the review-fix-loop skill."""
 
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import json
 import os
 import posixpath
@@ -23,23 +22,9 @@ DEFAULT_MAX_ITERATIONS: Final = 5
 STATE_VERSION: Final = 2
 BASE_CANDIDATES: Final = ("origin/main", "origin/master", "main", "master")
 CAP_SOURCES: Final = ("agent", "user")
-REVIEWERS: Final = ("codex", "claude")
+REVIEWERS: Final = ("codex",)
 CODEX_REASONING_EFFORT: Final = "high"
 CODEX_STDIN_NOTICE: Final = "Reading additional input from stdin..."
-CLAUDE_DEFAULT_MODEL: Final = "opus"
-CLAUDE_EFFORT: Final = "high"
-CLAUDE_AVAILABLE_TOOLS: Final = "Read,Grep,Glob,Bash"
-CLAUDE_ALLOWED_TOOLS: Final = (
-    "Read",
-    "Grep",
-    "Glob",
-    "Bash(git diff:*)",
-    "Bash(git ls-files:*)",
-    "Bash(git status:*)",
-    "Bash(git show:*)",
-    "Bash(git log:*)",
-)
-CLAUDE_DISALLOWED_TOOLS: Final = ("Edit", "Write", "NotebookEdit")
 TRANSIENT_ERROR_MARKERS: Final = (
     "connection timed out",
     "timed out",
@@ -64,7 +49,6 @@ PRIORITY_PREFIX: Final = re.compile(r"^\[p[0-3]\]\s*", re.IGNORECASE)
 Scope: TypeAlias = Literal["auto", "uncommitted", "session"]
 SelectedScope: TypeAlias = Literal["uncommitted", "session"]
 ReviewTarget: TypeAlias = Literal["base", "uncommitted"]
-Reviewer: TypeAlias = Literal["codex", "claude"]
 JsonObject: TypeAlias = dict[str, Any]
 
 
@@ -160,7 +144,7 @@ def cli_available(reviewer: str) -> bool:
 def build_review_prompt(
     *, target: str, base_ref: str | None, merge_base: str | None
 ) -> str:
-    """Build the reviewer prompt shared by every model family."""
+    """Build the reviewer prompt."""
     output_contract = """
 Report only discrete, actionable issues introduced by this review scope. Focus on
 correctness, security, performance, reliability, and maintainability. Ignore
@@ -186,7 +170,8 @@ Inspect git diff, git diff --cached, and every path reported by git ls-files
 The selected base ref is {base_ref}. Inspect git diff {merge_base} for the net
 tracked changes, and inspect every path reported by git ls-files --others
 --exclude-standard. Include committed, staged, unstaged, and untracked changes
-in this session pass.
+in this session pass. Inspect git diff --cached for staged changes and
+git diff for unstaged changes separately, even when the net diff is empty.
 
 {output_contract}"""
     raise ReviewLoopError(f"Unsupported review target: {target!r}")
@@ -208,56 +193,27 @@ def build_review_command(
     review_prompt = build_review_prompt(
         target=target, base_ref=base_ref, merge_base=merge_base
     )
-    if reviewer == "codex":
-        # `codex exec review` starts a Review request that does not forward
-        # `--output-schema`. A regular exec turn preserves the schema and still
-        # provides an isolated reviewer when paired with this read-only prompt.
-        # Without an override, Codex uses the model from the user's config.
-        model_arguments = ["--model", model] if model else []
-        return [
-            "codex",
-            "exec",
-            "--json",
-            "--ephemeral",
-            *model_arguments,
-            "-c",
-            f'model_reasoning_effort="{CODEX_REASONING_EFFORT}"',
-            "-c",
-            'sandbox_mode="read-only"',
-            "-c",
-            'approval_policy="never"',
-            "--output-schema",
-            str(schema_path),
-            "--output-last-message",
-            str(output_path),
-            review_prompt,
-        ]
-
-    # The Claude CLI rejects the draft 2020-12 `$schema` meta-schema reference.
-    schema_object = json.loads(schema_path.read_text(encoding="utf-8"))
-    schema_object.pop("$schema", None)
-    schema = json.dumps(schema_object, separators=(",", ":"))
+    # `codex exec review` starts a Review request that does not forward
+    # `--output-schema`. A regular exec turn preserves the schema and still
+    # provides an isolated reviewer when paired with this read-only prompt.
+    # Without an override, Codex uses the model from the user's config.
+    model_arguments = ["--model", model] if model else []
     return [
-        "claude",
-        "-p",
-        "--model",
-        model or CLAUDE_DEFAULT_MODEL,
-        "--effort",
-        CLAUDE_EFFORT,
-        "--output-format",
-        "json",
-        "--no-session-persistence",
-        "--permission-mode",
-        "dontAsk",
-        "--tools",
-        CLAUDE_AVAILABLE_TOOLS,
-        "--allowedTools",
-        *CLAUDE_ALLOWED_TOOLS,
-        "--disallowedTools",
-        *CLAUDE_DISALLOWED_TOOLS,
-        "--json-schema",
-        schema,
-        "--",
+        "codex",
+        "exec",
+        "--json",
+        "--ephemeral",
+        *model_arguments,
+        "-c",
+        f'model_reasoning_effort="{CODEX_REASONING_EFFORT}"',
+        "-c",
+        'sandbox_mode="read-only"',
+        "-c",
+        'approval_policy="never"',
+        "--output-schema",
+        str(schema_path),
+        "--output-last-message",
+        str(output_path),
         review_prompt,
     ]
 
@@ -334,30 +290,8 @@ def _title_with_priority(title: str, priority: str) -> str:
     return f"[{priority}] {without_priority}"
 
 
-def _source_families(finding: JsonObject) -> set[str]:
-    return {source.split(":", 1)[0] for source in cast(list[str], finding["sources"])}
-
-
-def _reviewer_order(family: str) -> tuple[int, str]:
-    rank = REVIEWERS.index(family) if family in REVIEWERS else len(REVIEWERS)
-    return rank, family
-
-
-def _overlaps(first: JsonObject, second: JsonObject) -> bool:
-    return (
-        _normalized_path(cast(str, first["file"]))
-        == _normalized_path(cast(str, second["file"]))
-        and cast(int, first["line_start"]) <= cast(int, second["line_end"])
-        and cast(int, second["line_start"]) <= cast(int, first["line_end"])
-    )
-
-
 def merge_results(results: list[tuple[str, JsonObject]]) -> JsonObject:
-    """Merge reviewer passes and mark overlapping findings from other families.
-
-    Sources have the form ``<reviewer>:<target>``. Each finding's ``reviewers``
-    lists every family that reported it or an overlapping range in the same file.
-    """
+    """Deduplicate findings by location and normalized title."""
     merged: dict[tuple[str, int, int, str], JsonObject] = {}
     for source, payload in results:
         validated = validate_review_payload(payload)
@@ -408,11 +342,7 @@ def merge_results(results: list[tuple[str, JsonObject]]) -> JsonObject:
 
     findings = list(merged.values())
     for finding in findings:
-        families = _source_families(finding)
-        for other in findings:
-            if other is not finding and _overlaps(finding, other):
-                families |= _source_families(other)
-        finding["reviewers"] = sorted(families, key=_reviewer_order)
+        finding["reviewers"] = ["codex"]
     findings.sort(
         key=lambda item: (
             PRIORITY_ORDER[cast(str, item["priority"])],
@@ -434,27 +364,6 @@ def _write_json(path: Path, payload: JsonObject) -> None:
     temporary.replace(path)
 
 
-def _validate_reviewers(
-    host: str, reviewers: Sequence[str], models: dict[str, str]
-) -> list[str]:
-    """Validate the reviewer selection and return it with the host first."""
-    if host not in REVIEWERS:
-        raise ReviewLoopError(
-            f"Invalid host {host!r}; expected {' or '.join(REVIEWERS)}."
-        )
-    for reviewer in (*reviewers, *models):
-        if reviewer not in REVIEWERS:
-            raise ReviewLoopError(f"Unsupported reviewer: {reviewer!r}")
-    if host not in reviewers:
-        raise ReviewLoopError(f"Reviewers must include the host family {host!r}.")
-    for reviewer, model in models.items():
-        if not isinstance(model, str) or not model.strip():
-            raise ReviewLoopError(
-                f"The {reviewer} model override must be a non-empty string."
-            )
-    return [host, *(item for item in REVIEWERS if item in reviewers and item != host)]
-
-
 def initialize_state(
     *,
     repo: Path,
@@ -467,33 +376,22 @@ def initialize_state(
     models: dict[str, str] | None = None,
     state_root: Path | None = None,
 ) -> JsonObject:
-    """Pin loop scope, base metadata, and reviewers, then persist loop state.
-
-    A missing host CLI is an error. A missing CLI for another family removes
-    that reviewer and records the reason in ``fallback``. An ``agent`` cap
-    can be raised later with ``extend_cap``. A ``user`` cap is fixed.
-    """
+    """Pin the scope, base, and Codex model for this loop."""
     if isinstance(max_iterations, bool) or max_iterations < 1:
         raise ReviewLoopError("max-iterations must be a positive integer.")
     if cap_source not in CAP_SOURCES:
         raise ReviewLoopError(f"cap-source must be one of {', '.join(CAP_SOURCES)}.")
     models = dict(models or {})
-    selected_reviewers = _validate_reviewers(host, reviewers, models)
-    if not cli_available(host):
-        raise ReviewLoopError(f"The host {host} CLI is not on PATH.")
-    fallback: list[JsonObject] = []
-    active_reviewers: list[str] = []
-    for reviewer in selected_reviewers:
-        if reviewer == host or cli_available(reviewer):
-            active_reviewers.append(reviewer)
-        else:
-            fallback.append(
-                {
-                    "reviewer": reviewer,
-                    "round": 0,
-                    "reason": f"{reviewer} CLI not found on PATH",
-                }
-            )
+    if host != "codex":
+        raise ReviewLoopError(f"Invalid host {host!r}.")
+    if tuple(reviewers) != REVIEWERS or models.keys() - {"codex"}:
+        raise ReviewLoopError("Unsupported reviewer. Use Codex only.")
+    if "codex" in models and (
+        not isinstance(models["codex"], str) or not models["codex"].strip()
+    ):
+        raise ReviewLoopError("The Codex model override must be a non-empty string.")
+    if not cli_available("codex"):
+        raise ReviewLoopError("The codex CLI is not on PATH.")
 
     root = repository_root(repo)
     selected_scope = select_scope(requested_scope, is_dirty(root))
@@ -517,10 +415,10 @@ def initialize_state(
         "base_ref": base_ref,
         "merge_base": merge_base,
         "host": host,
-        "reviewers": selected_reviewers,
-        "active_reviewers": active_reviewers,
+        "reviewers": ["codex"],
+        "active_reviewers": ["codex"],
         "models": models,
-        "fallback": fallback,
+        "fallback": [],
         "max_iterations": max_iterations,
         "cap_source": cap_source,
         "completed_iterations": 0,
@@ -553,36 +451,6 @@ def run_process(
 def _is_transient_failure(detail: str) -> bool:
     normalized = detail.casefold()
     return any(marker in normalized for marker in TRANSIENT_ERROR_MARKERS)
-
-
-def extract_claude_payload(stdout: str, label: str) -> tuple[Any, str | None]:
-    """Return the structured payload, or an error detail from a Claude result."""
-    try:
-        envelope = json.loads(stdout)
-    except json.JSONDecodeError as error:
-        raise ReviewLoopError(
-            f"{label} review returned malformed JSON output: {error}"
-        ) from error
-    if not isinstance(envelope, dict):
-        raise ReviewLoopError(f"{label} review returned a non-object result.")
-    result = cast(JsonObject, envelope)
-    if result.get("is_error") or result.get("subtype") not in (None, "success"):
-        detail = result.get("result") or result.get("subtype") or "unknown failure"
-        return None, str(detail)
-    structured = result.get("structured_output")
-    if structured is not None:
-        return structured, None
-    text = result.get("result")
-    if not isinstance(text, str):
-        raise ReviewLoopError(
-            f"{label} review succeeded but did not return structured output."
-        )
-    try:
-        return json.loads(text), None
-    except json.JSONDecodeError as error:
-        raise ReviewLoopError(
-            f"{label} review returned malformed structured output: {error}"
-        ) from error
 
 
 def _read_codex_payload(output_path: Path, label: str) -> Any:
@@ -641,16 +509,9 @@ def _api_error_detail(message: str) -> str:
     return f"status {status}: {text.strip()}" if status is not None else text.strip()
 
 
-def _failure_detail(reviewer: str, completed: subprocess.CompletedProcess[str]) -> str:
-    """Return the most specific failure message from a reviewer process."""
-    structured: str | None
-    if reviewer == "codex":
-        structured = _codex_event_detail(completed.stdout)
-    else:
-        try:
-            _, structured = extract_claude_payload(completed.stdout, reviewer)
-        except ReviewLoopError:
-            structured = None
+def _failure_detail(completed: subprocess.CompletedProcess[str]) -> str:
+    """Return the most specific failure message from Codex."""
+    structured = _codex_event_detail(completed.stdout)
     stderr = "\n".join(
         line
         for line in completed.stderr.strip().splitlines()
@@ -689,21 +550,9 @@ def run_structured_review(
     for attempt in range(2):
         output_path.unlink(missing_ok=True)
         completed = run_process(command, cwd=repo, event_log=event_log)
-        detail: str | None
         if completed.returncode == 0:
-            if reviewer == "codex":
-                payload, detail = _read_codex_payload(output_path, label), None
-            else:
-                payload, detail = extract_claude_payload(completed.stdout, label)
-                if detail is None:
-                    output_path.write_text(
-                        json.dumps(payload, indent=2) + "\n", encoding="utf-8"
-                    )
-                    os.chmod(output_path, 0o600)
-            if detail is None:
-                return validate_review_payload(payload)
-        else:
-            detail = _failure_detail(reviewer, completed)
+            return validate_review_payload(_read_codex_payload(output_path, label))
+        detail = _failure_detail(completed)
         if attempt == 0 and _is_transient_failure(detail):
             continue
         qualifier = " after one retry" if attempt else ""
@@ -721,7 +570,10 @@ def _read_state(state_file: Path) -> JsonObject:
         ) from error
     if not isinstance(payload, dict) or payload.get("version") != STATE_VERSION:
         raise ReviewLoopError(f"Unsupported loop state in {state_file}.")
-    return cast(JsonObject, payload)
+    state = cast(JsonObject, payload)
+    if state.get("active_reviewers") != ["codex"] or state.get("host") != "codex":
+        raise ReviewLoopError("Initialize a new Codex-only review loop.")
+    return state
 
 
 def _result(state: JsonObject, status: str, targets: list[str]) -> JsonObject:
@@ -763,12 +615,7 @@ def extend_cap(state_file: Path, max_iterations: int) -> JsonObject:
 
 
 def execute_round(state_file: Path) -> JsonObject:
-    """Execute every reviewer pass required for one logical loop iteration.
-
-    Passes run concurrently. A host failure stops the round without consuming
-    an iteration. Another family's failure removes that reviewer for the rest
-    of the loop, and the round continues with the remaining reviewers.
-    """
+    """Run one Codex pass. A failure does not consume an iteration."""
     state_file = state_file.resolve()
     state = _read_state(state_file)
     completed_iterations = cast(int, state["completed_iterations"])
@@ -780,62 +627,24 @@ def execute_round(state_file: Path) -> JsonObject:
 
     repo = Path(cast(str, state["repo"]))
     selected_scope = cast(SelectedScope, state["selected_scope"])
-    dirty = is_dirty(repo)
-    targets: list[ReviewTarget]
-    if selected_scope == "uncommitted":
-        if not dirty:
-            state.update(status="clean", last_findings=[], review_targets=[])
-            _write_json(state_file, state)
-            return _result(state, "clean", [])
-        targets = ["uncommitted"]
-    else:
-        targets = ["base"]
-        if dirty:
-            targets.append("uncommitted")
+    dirty = is_dirty(repo)  # Verify Git access before either review scope.
+    if selected_scope == "uncommitted" and not dirty:
+        state.update(status="clean", last_findings=[], review_targets=[])
+        _write_json(state_file, state)
+        return _result(state, "clean", [])
 
-    host = cast(str, state["host"])
-    active_reviewers = list(cast(list[str], state["active_reviewers"]))
-    models = cast(dict[str, str], state["models"])
-    round_number = completed_iterations + 1
-    artifact_dir = state_file.parent / "artifacts"
-    passes = [(reviewer, target) for reviewer in active_reviewers for target in targets]
-    results: list[tuple[str, JsonObject]] = []
-    failures: dict[str, ReviewLoopError] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(passes)) as executor:
-        futures = [
-            (
-                reviewer,
-                target,
-                executor.submit(
-                    run_structured_review,
-                    repo=repo,
-                    reviewer=reviewer,
-                    target=target,
-                    base_ref=cast(str | None, state["base_ref"]),
-                    merge_base=cast(str | None, state["merge_base"]),
-                    round_number=round_number,
-                    artifact_dir=artifact_dir,
-                    model=models.get(reviewer),
-                ),
-            )
-            for reviewer, target in passes
-        ]
-        for reviewer, target, future in futures:
-            try:
-                results.append((f"{reviewer}:{target}", future.result()))
-            except ReviewLoopError as error:
-                failures.setdefault(reviewer, error)
-
-    if host in failures:
-        raise failures[host]
-    fallback = cast(list[JsonObject], state["fallback"])
-    for reviewer, error in failures.items():
-        active_reviewers.remove(reviewer)
-        fallback.append(
-            {"reviewer": reviewer, "round": round_number, "reason": str(error)}
-        )
-
-    merged = merge_results(results)
+    target: ReviewTarget = "base" if selected_scope == "session" else "uncommitted"
+    payload = run_structured_review(
+        repo=repo,
+        reviewer="codex",
+        target=target,
+        base_ref=state["base_ref"],
+        merge_base=state["merge_base"],
+        round_number=completed_iterations + 1,
+        artifact_dir=state_file.parent / "artifacts",
+        model=state["models"].get("codex"),
+    )
+    merged = merge_results([(f"codex:{target}", payload)])
     completed_iterations += 1
     findings = cast(list[JsonObject], merged["findings"])
     status = cast(str, merged["status"])
@@ -845,12 +654,10 @@ def execute_round(state_file: Path) -> JsonObject:
         completed_iterations=completed_iterations,
         status=status,
         last_findings=findings,
-        review_targets=list(targets),
-        active_reviewers=active_reviewers,
-        fallback=fallback,
+        review_targets=[target],
     )
     _write_json(state_file, state)
-    return _result(state, status, list(targets))
+    return _result(state, status, [target])
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -867,10 +674,7 @@ def _parser() -> argparse.ArgumentParser:
         "--max-iterations", type=int, default=DEFAULT_MAX_ITERATIONS
     )
     initialize.add_argument(
-        "--host",
-        choices=REVIEWERS,
-        required=True,
-        help="model family of the calling agent; its reviewer is required",
+        "--host", choices=REVIEWERS, default="codex", help=argparse.SUPPRESS
     )
     initialize.add_argument(
         "--cap-source",
@@ -878,11 +682,10 @@ def _parser() -> argparse.ArgumentParser:
         default="agent",
         help="who set the cap; only an agent cap can be extended",
     )
-    initialize.add_argument("--reviewers", choices=("both", *REVIEWERS), default="both")
-    initialize.add_argument("--codex-model", help="override the Codex default model")
     initialize.add_argument(
-        "--claude-model", help=f"override the Claude model ({CLAUDE_DEFAULT_MODEL})"
+        "--reviewers", choices=REVIEWERS, default="codex", help=argparse.SUPPRESS
     )
+    initialize.add_argument("--codex-model", help="override the Codex default model")
     initialize.add_argument("--state-root", type=Path)
 
     review = subparsers.add_parser("review", help="execute one logical review round")
@@ -899,14 +702,7 @@ def main(arguments: list[str] | None = None) -> int:
     args = _parser().parse_args(arguments)
     try:
         if args.command == "init":
-            models = {
-                reviewer: model
-                for reviewer, model in (
-                    ("codex", args.codex_model),
-                    ("claude", args.claude_model),
-                )
-                if model is not None
-            }
+            models = {"codex": args.codex_model} if args.codex_model is not None else {}
             result = initialize_state(
                 repo=args.repo,
                 requested_scope=args.scope,
@@ -914,7 +710,7 @@ def main(arguments: list[str] | None = None) -> int:
                 max_iterations=args.max_iterations,
                 host=args.host,
                 cap_source=args.cap_source,
-                reviewers=REVIEWERS if args.reviewers == "both" else (args.reviewers,),
+                reviewers=(args.reviewers,),
                 models=models,
                 state_root=args.state_root,
             )
